@@ -72,6 +72,13 @@ static int HONDA_GET_INTERCEPTOR(const CANPacket_t *msg) {
   return (int)avg;
 }
 
+// Radarless: while engaged (ACC, or MADS lateral that openpilot also reports through its heartbeat), openpilot proxies
+// SCM_BUTTONS to the camera instead of the panda forwarding it, so the driver's LKAS button can't turn on stock LKAS,
+// whose steering wheel nag cancels stock ACC and blocks engaging it
+static bool honda_radarless_buttons_proxied(void) {
+  return safety_setup.honda_bosch_radarless && (safety.controls_allowed || (safety.controls_allowed_lateral && safety.heartbeat_engaged_mads));
+}
+
 static void honda_rx_hook(const CANPacket_t *msg) {
   const bool pcm_cruise = ((safety_setup.honda_hw == HONDA_BOSCH) && !safety_setup.honda_bosch_long) || ((safety_setup.honda_hw == HONDA_NIDEC) && !safety_setup.enable_gas_interceptor);
   unsigned int pt_bus = honda_get_pt_bus();
@@ -293,7 +300,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   // ensuring that only the cancel button press is sent (VAL 2) when controls are off.
   // This avoids unintended engagements while still allowing resume spam
   if (msg_matches(msg, 0x296U, bus_buttons) && !safety.controls_allowed) {
-    if (((msg->data[0] >> 5) & 0x7U) != 2U) {
+    const uint8_t button = (msg->data[0] >> 5) & 0x7U;
+    // Radarless with only MADS lateral engaged: openpilot proxies the driver's buttons to the camera, so allow
+    // no button, or exactly the cruise button the driver is pressing right now
+    const bool proxied_driver_button = honda_radarless_buttons_proxied() && ((button == 0U) || (button == safety.cruise_button_prev));
+    if ((button != HONDA_BTN_CANCEL) && !proxied_driver_button) {
       tx = false;
     }
   }
@@ -429,6 +440,7 @@ static safety_config honda_bosch_init(uint16_t param) {
     {0x33D, 0, 8, .check_relay = true},
     {0x1C8, 0, 8, .check_relay = true},
     {0x30C, 0, 8, .check_relay = true},
+    {0x296, 2, 4, .check_relay = false},
   };
 
   static const CanMsg HONDA_CANFD_TX_MSGS[] = {
@@ -528,10 +540,22 @@ static const safety_hooks honda_nidec_hooks = {
   .compute_checksum = honda_compute_checksum,
 };
 
+static bool honda_bosch_fwd_hook(int bus_num, int addr) {
+  bool block_msg = false;
+
+  // Radarless: openpilot proxies SCM_BUTTONS (0x296) to the camera while engaged, only forward when disengaged
+  if (honda_radarless_buttons_proxied() && (bus_num == 0) && (addr == 0x296)) {
+    block_msg = true;
+  }
+
+  return block_msg;
+}
+
 static const safety_hooks honda_bosch_hooks = {
   .init = honda_bosch_init,
   .rx = honda_rx_hook,
   .tx = honda_tx_hook,
+  .fwd = honda_bosch_fwd_hook,
   .get_counter = honda_get_counter,
   .get_checksum = honda_get_checksum,
   .compute_checksum = honda_compute_checksum,

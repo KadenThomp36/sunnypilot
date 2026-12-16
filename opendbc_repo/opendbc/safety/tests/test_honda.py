@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import itertools
 import unittest
 import numpy as np
 from collections.abc import Callable
@@ -460,6 +461,12 @@ class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschSafetyBase):
   def test_supplemental_control(self):
     self.assertTrue(self._tx(common.make_msg(0, 0xE5, dat=(0x10800004).to_bytes(8, "little"))))
 
+  def test_buttons_fwd(self):
+    # SCM_BUTTONS is only proxied on radarless, always forward otherwise
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(2, self.safety.safety_fwd_hook(0, 0x296))
+
 
 class TestHondaBoschAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase):
   """
@@ -536,6 +543,52 @@ class TestHondaBoschRadarlessSafetyBase(TestHondaBoschSafetyBase):
   TX_MSGS = [[0xE4, 0], [0x296, 2], [0x33D, 0]]
   FWD_BLACKLISTED_ADDRS = {2: [0xE4, 0x33D]}
   RELAY_MALFUNCTION_ADDRS = {0: (0xE4, 0x33D)}  # STEERING_CONTROL
+
+  def _set_engagement(self, controls_allowed, controls_allowed_lateral, heartbeat_engaged_mads):
+    self.safety.set_controls_allowed(controls_allowed)
+    self.safety.set_controls_allowed_lateral(controls_allowed_lateral)
+    self.safety.set_heartbeat_engaged_mads(heartbeat_engaged_mads)
+    # openpilot proxies the buttons when ACC is engaged, or when MADS lateral is and openpilot agrees
+    return controls_allowed or (controls_allowed_lateral and heartbeat_engaged_mads)
+
+  def test_buttons_fwd(self):
+    # SCM_BUTTONS (0x296) forwards to the camera only when disengaged, openpilot proxies it while engaged (ACC or MADS lateral)
+    for engagement in itertools.product((True, False), repeat=3):
+      proxied = self._set_engagement(*engagement)
+      self.assertEqual(-1 if proxied else 2, self.safety.safety_fwd_hook(0, 0x296), engagement)
+      # only the driver's buttons going to the camera: the other direction and other messages still forward
+      self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x296), engagement)
+      self.assertEqual(2, self.safety.safety_fwd_hook(0, 0x158), engagement)
+
+  def test_lkas_setting_tx(self):
+    # proxied LKAS setting (CRUISE_SETTING=1) with no cruise button is only allowed while proxying
+    for engagement in itertools.product((True, False), repeat=3):
+      proxied = self._set_engagement(*engagement)
+      msg = self.packer.make_can_msg_safety("SCM_BUTTONS", self.BUTTONS_BUS, {"CRUISE_BUTTONS": 0, "CRUISE_SETTING": 1})
+      self.assertEqual(proxied, self._tx(msg), engagement)
+
+  def test_mads_lateral_proxies_only_driver_buttons(self):
+    # with only MADS lateral engaged, openpilot may relay the cruise button the driver is pressing, never another one
+    # the packer counts each message, so use a second one for the sent buttons to keep the driver's counter valid
+    tx_packer = common.CANPackerSafety(self.DBC)
+
+    def tx_button(btn):
+      return self._tx(tx_packer.make_can_msg_safety("SCM_BUTTONS", self.BUTTONS_BUS, {"CRUISE_BUTTONS": btn}))
+
+    self._set_engagement(False, True, True)
+    for driver_btn in (Btn.NONE, Btn.MAIN, Btn.CANCEL, Btn.SET, Btn.RESUME):
+      self.assertTrue(self._rx(self._button_msg(driver_btn)))
+      for sent_btn in (Btn.NONE, Btn.MAIN, Btn.CANCEL, Btn.SET, Btn.RESUME):
+        should_tx = sent_btn in (Btn.NONE, Btn.CANCEL, driver_btn)
+        self.assertEqual(should_tx, tx_button(sent_btn), (driver_btn, sent_btn))
+        self.assertFalse(self.safety.get_controls_allowed())
+
+    # with nothing engaged, or MADS lateral that openpilot doesn't report (the panda forwards then), only cancel
+    for engagement in ((False, False, False), (False, False, True), (False, True, False)):
+      self._set_engagement(*engagement)
+      for btn in (Btn.NONE, Btn.MAIN, Btn.CANCEL, Btn.SET, Btn.RESUME):
+        self.assertTrue(self._rx(self._button_msg(btn)))
+        self.assertEqual(btn == Btn.CANCEL, tx_button(btn), (engagement, btn))
 class TestHondaBoschRadarlessSafety(HondaPcmEnableBase, TestHondaBoschRadarlessSafetyBase):
   """
     Covers the Honda Bosch Radarless safety mode with stock longitudinal
@@ -553,7 +606,7 @@ class TestHondaBoschRadarlessLongSafety(common.LongitudinalAccelSafetyTest, Hond
   """
   SAFETY_PARAM = HondaSafetyFlags.RADARLESS | HondaSafetyFlags.BOSCH_LONG
 
-  TX_MSGS = [[0xE4, 0], [0x33D, 0], [0x1C8, 0], [0x30C, 0]]
+  TX_MSGS = [[0xE4, 0], [0x33D, 0], [0x1C8, 0], [0x30C, 0], [0x296, 2]]
   FWD_BLACKLISTED_ADDRS = {2: [0xE4, 0x33D, 0x1C8, 0x30C]}
   RELAY_MALFUNCTION_ADDRS = {0: (0xE4, 0x1C8, 0x30C, 0x33D)}
 
