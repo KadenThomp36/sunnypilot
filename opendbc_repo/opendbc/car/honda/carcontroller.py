@@ -264,8 +264,11 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
     # forwarding SCM_BUTTONS to the camera and we proxy it: the driver's buttons pass through, except LKAS, and
     # stock LKAS gets turned off with a button press of our own if it was already on.
     # Based on commaai/opendbc#3498, see commaai/openpilot#36015
+    # Our own cancel/resume presses replace the proxied ones, but only exist with stock ACC: with openpilot longitudinal,
+    # cancel stays set the whole time cruise is engaged, and pausing then would starve the camera until it faults.
+    stock_acc_button = not self.CP.openpilotLongitudinalControl and (pcm_cancel_cmd or CC.cruiseControl.resume)
     if self.CP.flags & HondaFlags.BOSCH_RADARLESS and (CC.enabled or CC_SP.mads.enabled) and self.frame % 4 == 0 and \
-       not pcm_cancel_cmd and not CC.cruiseControl.resume and not icbm_sends:
+       not stock_acc_button and not icbm_sends:
       if self.lkas_button_send_remaining == 0 and CS.lkas_hud["LKAS_READY"] and self.frame >= self.last_lkas_button_frame + 500:
         self.lkas_button_send_remaining = 3
 

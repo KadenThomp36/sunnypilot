@@ -24,6 +24,7 @@ class TestRadarlessStockLkasProxy(unittest.TestCase):
     self.CI = CarInterface(CP, CP_SP)
     self.CS = self.CI.CS
     self.CS.lkas_hud = {"LKAS_READY": 0, "LKAS_PROBLEM": 0}
+    self.CS.acc_hud = {}
     self.CS.cruise_setting = 0
     self.CS.cruise_buttons = 0
     self.parser = CANParser("honda_bosch_radarless_generated", [("SCM_BUTTONS", 0)], 2)
@@ -89,6 +90,27 @@ class TestRadarlessStockLkasProxy(unittest.TestCase):
     self.CS.lkas_hud["LKAS_READY"] = 0
     settings = [self._decode(m)[1] for m in self._run(1000)]
     self.assertNotIn(CruiseSettings.LKAS, settings)
+
+  def test_openpilot_longitudinal_never_starves_camera(self):
+    # with openpilot longitudinal, controlsd holds cruiseControl.cancel for as long as cruise is engaged, and resume at a
+    # standstill. Neither is sent as a button press, so they can't pause the proxy: the panda isn't forwarding SCM_BUTTONS
+    # and the camera faults (CMBS, ACC, LKAS and auto high beam problems on the dash) about a second after losing it
+    self.CI.CC.CP.openpilotLongitudinalControl = True
+    for cancel, resume in ((True, False), (True, True), (False, True)):
+      CC = structs.CarControl.new_message(enabled=True, latActive=True, longActive=True)
+      CC.cruiseControl.cancel, CC.cruiseControl.resume = cancel, resume
+      CC = CC.as_reader()
+      sends = [s for _ in range(100) for s in self.CI.apply(CC, structs.CarControlSP())[1] if s[0] == SCM_BUTTONS]
+      self.assertEqual(len(sends), 25, (cancel, resume))
+      self.assertTrue(all(self._decode(m) == (0, 0) and m[2] == 2 for m in sends))
+
+  def test_stock_longitudinal_cancel_resume_replace_proxy(self):
+    for field, button in (("cancel", CruiseButtons.CANCEL), ("resume", CruiseButtons.RES_ACCEL)):
+      CC = structs.CarControl.new_message(enabled=True, latActive=True)
+      setattr(CC.cruiseControl, field, True)
+      CC = CC.as_reader()
+      sends = [s for _ in range(20) for s in self.CI.apply(CC, structs.CarControlSP())[1] if s[0] == SCM_BUTTONS]
+      self.assertEqual({self._decode(m)[0] for m in sends}, {button})
 
 
 if __name__ == "__main__":
