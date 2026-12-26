@@ -1,15 +1,21 @@
 import numpy as np
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 
 PLAN_GATE = [-0.5, 1.0]  # m/s the plan runs ahead of holding the current speed: no boost at 0.5 behind, full boost at 1 ahead
 
-# Aggressive only: extra accel while the model is content to hold speed on a clear, straight road but the driver set a higher
-# one. The model's plan rarely runs 1 m/s ahead there, so this opens earlier than PLAN_GATE. It closes as soon as the plan or
+# Aggressive only: below the set speed on a clear, straight road, accelerate at least as hard as the stock Honda ACC does, even
+# if the model is content to hold speed. Medians from 128 drives with stock ACC on a 2022 Civic, by how far below the set speed
+# it was; less at highway speed as measured, and less at low speed, where there was no data. It closes as soon as the plan or
 # the model's accel turns to slowing. The cruise law and the lead MPC still cap the result.
-CATCH_UP_BIAS = 0.45  # m/s^2
+CATCH_UP_GAP_BP = [0.0, 0.45, 1.35, 2.5, 4.5]  # m/s below the set speed
+CATCH_UP_ACCEL_V = [0.0, 0.1, 0.45, 0.65, 0.9]  # m/s^2
+CATCH_UP_SPEED_BP = [7.0, 13.5, 22.0, 33.0]  # m/s
+CATCH_UP_SPEED_V = [0.5, 1.0, 1.0, 0.8]
 CATCH_UP_PLAN_GATE = [-0.25, 0.25]  # m/s, as PLAN_GATE
+CATCH_UP_PLAN_NOISE = 0.5  # m/s the unfiltered plan may dip below the filtered one, single frames often do
 CATCH_UP_MODEL_GATE = [-0.2, 0.0]  # m/s^2 of model accel
 
 
@@ -48,12 +54,18 @@ class AccelBoost:
 
     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while the road ahead is clear, braking is left to the model
 
+    output_a_target = output_a_target_e2e + gas_boost + self.bias_filter.x
+
     catch_up = 0.0
     if sm['selfdriveState'].personality == log.LongitudinalPersonality.aggressive and curve_offset == 0.0:
-      # the unfiltered plan as well, so a slowdown closes the gate on the frame it shows up
-      catch_up = CATCH_UP_BIAS * float(np.interp(min(plan_ahead, self.plan_ahead_filter.x), CATCH_UP_PLAN_GATE, [0.0, 1.0]) *
-                                       np.interp(output_a_target_e2e, CATCH_UP_MODEL_GATE, [0.0, 1.0]))
+      v_ego = sm['carState'].vEgo
+      a_stock = np.interp(sm['carState'].vCruise * CV.KPH_TO_MS - v_ego, CATCH_UP_GAP_BP, CATCH_UP_ACCEL_V) * \
+                np.interp(v_ego, CATCH_UP_SPEED_BP, CATCH_UP_SPEED_V)
+      # the unfiltered plan as well, so a real slowdown closes the gate on the frame it shows up
+      catch_up = float(max(a_stock - output_a_target, 0.0) *
+                       np.interp(min(plan_ahead + CATCH_UP_PLAN_NOISE, self.plan_ahead_filter.x), CATCH_UP_PLAN_GATE, [0.0, 1.0]) *
+                       np.interp(output_a_target_e2e, CATCH_UP_MODEL_GATE, [0.0, 1.0]))
     self.catch_up_filter.x = min(self.catch_up_filter.x, catch_up)
     self.catch_up_filter.update(catch_up)
 
-    return output_a_target_e2e + gas_boost + self.bias_filter.x + self.catch_up_filter.x
+    return output_a_target + self.catch_up_filter.x
