@@ -24,7 +24,7 @@ class TestAccelBoost(unittest.TestCase):
     self.assertAlmostEqual(run(AccelBoost(), P.standard, 2.0), 0.15, places=3)
 
   def test_aggressive_matches_stock_acc_when_model_holds_speed(self):
-    for v_ego, gap, a_stock in ((20.0, 8.0, 0.9), (20.0, 2.5, 0.65), (20.0, 1.35, 0.45), (33.0, 8.0, 0.72), (7.0, 8.0, 0.45)):
+    for v_ego, gap, a_stock in ((20.0, 8.0, 0.9), (20.0, 2.5, 0.65), (20.0, 1.35, 0.45), (33.0, 8.0, 0.72), (13.5, 8.0, 0.9)):
       self.assertAlmostEqual(run(AccelBoost(), P.aggressive, 0.5, v_ego=v_ego, gap=gap), a_stock, places=2)
 
   def test_no_catch_up_at_or_above_set_speed(self):
@@ -32,6 +32,20 @@ class TestAccelBoost(unittest.TestCase):
       b = AccelBoost()
       run(b, P.aggressive, 0.5, gap=gap)
       self.assertEqual(b.catch_up_filter.x, 0.0)
+
+  def test_no_catch_up_at_low_speed(self):
+    # rolling up to a red light behind a turning car: the plan runs ahead and the model asks for ~0, only the model may decide to go
+    for v_ego in (0.0, 0.4, 2.0, 5.0, 9.0):
+      b = AccelBoost()
+      run(b, P.aggressive, 5.0, v_ego=v_ego, gap=18.0)
+      self.assertEqual(b.catch_up_filter.x, 0.0)
+
+  def test_catch_up_drops_at_once_when_slowing_into_low_speed(self):
+    b = AccelBoost()
+    run(b, P.aggressive, 0.5, v_ego=15.0)
+    self.assertGreater(b.catch_up_filter.x, 0.5)
+    run(b, P.aggressive, 0.5, v_ego=8.9, frames=1)
+    self.assertEqual(b.catch_up_filter.x, 0.0)
 
   def test_model_asking_for_more_is_not_stacked(self):
     b = AccelBoost()
