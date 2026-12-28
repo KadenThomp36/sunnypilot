@@ -104,6 +104,22 @@ class TestRadarlessStockLkasProxy(unittest.TestCase):
       self.assertEqual(len(sends), 25, (cancel, resume))
       self.assertTrue(all(self._decode(m) == (0, 0) and m[2] == 2 for m in sends))
 
+  def test_openpilot_longitudinal_hides_set_resume_from_camera(self):
+    # the camera would run its own ACC off these, and put its refusals and cancellations on the dash
+    self.CI.CC.CP.openpilotLongitudinalControl = True
+    for enabled, mads in ((True, False), (True, True), (False, True)):
+      for button in (CruiseButtons.RES_ACCEL, CruiseButtons.DECEL_SET):
+        self.CS.cruise_buttons = button
+        msgs = self._run(100, enabled=enabled, mads=mads)
+        self.assertEqual(len(msgs), 25)  # still sent at the full rate, or the camera faults
+        self.assertTrue(all(self._decode(m) == (0, 0) for m in msgs))
+
+      # everything else still reaches it
+      for button, setting in ((CruiseButtons.CANCEL, 0), (CruiseButtons.MAIN, 0), (0, CruiseSettings.DISTANCE)):
+        self.CS.cruise_buttons, self.CS.cruise_setting = button, setting
+        self.assertEqual(self._decode(self._run(4, enabled=enabled, mads=mads)[-1]), (button, setting))
+      self.CS.cruise_buttons, self.CS.cruise_setting = 0, 0
+
   def test_stock_longitudinal_cancel_resume_replace_proxy(self):
     for field, button in (("cancel", CruiseButtons.CANCEL), ("resume", CruiseButtons.RES_ACCEL)):
       CC = structs.CarControl.new_message(enabled=True, latActive=True)

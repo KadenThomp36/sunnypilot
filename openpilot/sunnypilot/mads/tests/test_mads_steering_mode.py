@@ -9,8 +9,10 @@ from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log, custom
 from opendbc.car import structs
-from openpilot.selfdrive.selfdrived.events import Events
-from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import Events, ET
+from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP, EVENTS_SP
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
@@ -20,6 +22,7 @@ State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 EventName = log.OnroadEvent.EventName
 EventNameSP = custom.OnroadEventSP.EventName
 SafetyModel = structs.CarParams.SafetyModel
+AudibleAlert = structs.CarControl.HUDControl.AudibleAlert
 
 
 def make_car_state(brake_pressed=False, regen_braking=False, standstill=False, v_ego=0.0):
@@ -201,6 +204,65 @@ class TestRemainActiveMode(OpenpilotTestCase):
     sd.events.add(EventName.pedalPressed)
     run_frames(mads, sd, make_car_state(brake_pressed=True, v_ego=10.0))
     assert mads.state_machine.state == State.enabled
+
+
+# brake press ends openpilot's gas and brakes
+
+class TestLongitudinalOffAlert(OpenpilotTestCase):
+  def _brake(self, mocker, steering_mode=MadsSteeringModeOnBrake.REMAIN_ACTIVE, steering=True, was_enabled=True, now_enabled=False, brake=True):
+    mads, sd = make_mads(mocker, steering_mode)
+    mads.state_machine.state = State.enabled if steering else State.disabled
+    mads.enabled = mads.active = steering
+    sd.enabled_prev, sd.enabled = was_enabled, now_enabled
+    if brake:
+      sd.events.add(EventName.pedalPressed)
+    cs = make_car_state(brake_pressed=brake, v_ego=15.0)
+    mads.update(cs)
+    return mads, sd, cs
+
+  @parameterized.expand([(True,), (False,)], names=["steering"])
+  def test_alert_when_brake_ends_longitudinal(self, mocker, steering):
+    mads, sd, cs = self._brake(mocker, steering=steering)
+    assert sd.events_sp.has(EventNameSP.manualLongitudinalRequired)
+    assert mads.active is steering  # the alert itself never changes steering
+
+    # shown whether or not steering is on
+    alerts = sd.events_sp.create_alerts([ET.PERMANENT], [sd.CP, cs, None, False, 0, 0])
+    assert [a.alert_text_1 for a in alerts] == ["Gas & Brakes Off"]
+    assert alerts[0].audible_alert == AudibleAlert.disengage
+
+    # only once, not for as long as the brake is held
+    sd.events.clear()
+    sd.events_sp.clear()
+    sd.events.add(EventName.pedalPressed)
+    mads.update(cs)
+    assert not sd.events_sp.has(EventNameSP.manualLongitudinalRequired)
+
+  def test_no_alert_when_longitudinal_was_off_or_stays_on(self, mocker):
+    for kwargs in ({"was_enabled": False}, {"now_enabled": True}, {"brake": False}):
+      _, sd, _ = self._brake(mocker, **kwargs)
+      assert not sd.events_sp.has(EventNameSP.manualLongitudinalRequired), kwargs
+
+  def test_alert_stays_up_until_reengaged(self, mocker):
+    _, sd, cs = self._brake(mocker)
+    sd.AM = AlertManager()
+    sd.personality = 0
+    sd.state_machine.current_alert_types = [ET.PERMANENT]
+
+    def shown(frame, enabled):
+      sd.sm = mocker.MagicMock(frame=frame)
+      sd.enabled = enabled
+      SelfdriveD.update_alerts(sd, cs)
+      sd.events_sp.clear()
+      return sd.AM.current_alert.alert_text_1
+
+    assert shown(0, False) == "Gas & Brakes Off"
+    assert shown(100, False) == "Gas & Brakes Off"
+    assert shown(101, True) == ""
+
+  def test_cancel_button_alert_is_silent(self, mocker):
+    alert = EVENTS_SP[EventNameSP.manualLongitudinalRequired][ET.PERMANENT](None, make_car_state(), None, False, 0, 0)
+    assert alert.audible_alert == AudibleAlert.none
 
 
 # lateral mismatch counter

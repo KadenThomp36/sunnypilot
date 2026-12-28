@@ -594,6 +594,10 @@ class SelfdriveD:
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
     alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
 
+    # gas and brakes are back on: don't keep saying that they're off
+    if self.enabled:
+      self.AM.alerts.pop("manualLongitudinalRequired/permanent", None)
+
     self.AM.add_many(self.sm.frame, alerts + alerts_sp)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
 

@@ -73,6 +73,16 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
     Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleLow, .1)
 
 
+def longitudinal_off_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # the cancel button is deliberate, so only a pedal press gets a sound
+  sound = AudibleAlert.disengage if CS.brakePressed or CS.regenBraking else AudibleAlert.none
+  return Alert(
+    "Gas & Brakes Off",
+    "You control the speed",
+    AlertStatus.normal, AlertSize.mid,
+    Priority.LOW, VisualAlert.none, sound, 3.)
+
+
 class EventsSP(EventsBase):
   def __init__(self):
     super().__init__()
@@ -107,11 +117,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventNameSP.manualLongitudinalRequired: {
-    ET.WARNING: Alert(
-      "Smart/Adaptive Cruise Control: OFF",
-      "Manual Speed Control Required",
-      AlertStatus.normal, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, 1.),
+    ET.PERMANENT: longitudinal_off_alert,
   },
 
   EventNameSP.silentLkasEnable: {

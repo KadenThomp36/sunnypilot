@@ -281,7 +281,13 @@ class CarController(CarControllerBase, MadsCarController, GasInterceptorCarContr
       else:
         cruise_setting = CS.cruise_setting
 
-      can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CS.cruise_buttons, self.CP, cruise_setting))
+      # With openpilot longitudinal, the camera's own ACC only gets in the way: it can't drive the car, but still puts its
+      # refusals and cancellations on the dash (too slow, unavailable). Hide set and resume so that it never engages.
+      cruise_buttons = CS.cruise_buttons
+      if self.CP.openpilotLongitudinalControl and cruise_buttons in (CruiseButtons.RES_ACCEL, CruiseButtons.DECEL_SET):
+        cruise_buttons = 0
+
+      can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, cruise_buttons, self.CP, cruise_setting))
 
     new_actuators = actuators.as_builder()
     new_actuators.speed = self.speed

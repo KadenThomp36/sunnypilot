@@ -167,6 +167,10 @@ class ModularAssistiveDrivingSystem:
         if CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available:
           self.events_sp.add(EventNameSP.lkasEnable)
 
+    # a brake press ends openpilot's gas and brakes, but steering can stay on: tell the driver
+    if not self.selfdrive.enabled and self.selfdrive.enabled_prev and self.pedal_pressed_non_gas_pressed(CS):
+      self.events_sp.add(EventNameSP.manualLongitudinalRequired)
+
     for be in CS.buttonEvents:
       if be.type == ButtonType.cancel:
         if not self.selfdrive.enabled and self.selfdrive.enabled_prev:
